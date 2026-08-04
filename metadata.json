@@ -1,0 +1,6 @@
+{
+  "name": "Aave v3 Risk Dashboard & DeFi Simulator",
+  "description": "Real-time DeFi risk simulator, health factor analyzer, and liquidation stress test dashboard for Aave v3, Fluid, and Morpho.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
