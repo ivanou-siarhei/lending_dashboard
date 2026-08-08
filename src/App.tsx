@@ -57,6 +57,8 @@ export default function App() {
     isLoading: isLoadingAddress,
     isEmpty: walletHasNoPosition,
     error: positionError,
+    crossChainAavePositions,
+    crossChainLoading,
   } = useWalletPositions(walletAddress, selectedNetwork);
 
   const [selectedFluidVaultId, setSelectedFluidVaultId] = useState<string>('');
@@ -484,6 +486,8 @@ export default function App() {
               walletAddress={walletAddress}
               isWalletPosition={positions.length > 0}
               selectedNetwork={selectedNetwork}
+              crossChainAavePositions={crossChainAavePositions}
+              crossChainLoading={crossChainLoading}
             />
           )}
 

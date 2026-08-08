@@ -11,8 +11,14 @@ import {
   CheckCircle2,
   CreditCard,
   Globe2,
+  Loader2,
 } from 'lucide-react';
 import { TopKpiRow } from './TopKpiRow';
+
+export interface AaveCrossChainEntry {
+  networkId: NetworkId;
+  position: { collateral: AssetItem[]; borrowed: AssetItem[] };
+}
 
 interface MyPositionViewProps {
   collateralList: AssetItem[];
@@ -22,6 +28,8 @@ interface MyPositionViewProps {
   walletAddress: string;
   isWalletPosition: boolean;
   selectedNetwork?: NetworkId;
+  crossChainAavePositions?: AaveCrossChainEntry[];
+  crossChainLoading?: boolean;
 }
 
 export const MyPositionView: React.FC<MyPositionViewProps> = ({
@@ -32,6 +40,8 @@ export const MyPositionView: React.FC<MyPositionViewProps> = ({
   walletAddress,
   isWalletPosition,
   selectedNetwork = 'ethereum',
+  crossChainAavePositions = [],
+  crossChainLoading = false,
 }) => {
   const handleExportReport = () => {
     const reportData = {
@@ -284,23 +294,95 @@ export const MyPositionView: React.FC<MyPositionViewProps> = ({
         </div>
       </div>
 
-      {/* Cross-chain aggregation is not available until every protocol lookup is reliable. */}
+      {/* Cross-Chain Aave Positions */}
       <div className="bg-[var(--bg-card)] border border-[var(--border-color)] rounded-2xl p-6 shadow-lg">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-purple-500/20 text-purple-400 border border-purple-500/30">
-              <Globe2 className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="font-bold text-base text-gray-100">
-                Cross-Chain Positions
-              </h3>
-              <p className="text-xs text-gray-400">
-                Cross-chain aggregation is not available yet. Only verified data for the selected network is shown above.
-              </p>
-            </div>
+        <div className="flex items-center gap-3 mb-5">
+          <div className="p-2 rounded-xl bg-purple-500/20 text-purple-400 border border-purple-500/30">
+            <Globe2 className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-bold text-base text-gray-100">Cross-Chain Positions</h3>
+            <p className="text-xs text-gray-400">
+              Aave v3 positions on every other supported network for this wallet.
+            </p>
           </div>
         </div>
+
+        {crossChainLoading ? (
+          <div className="flex items-center gap-2 text-sm text-purple-400">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Scanning other networks…
+          </div>
+        ) : crossChainAavePositions.length === 0 ? (
+          <p className="text-sm text-gray-500">
+            {isWalletPosition
+              ? 'No Aave positions found on other supported networks.'
+              : 'Enter a wallet address to scan other networks.'}
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {crossChainAavePositions.map(({ networkId, position }) => {
+              const net = networkMeta[networkId];
+              const totalCollateralUsd = position.collateral.reduce(
+                (sum, a) => sum + a.quantity * a.simulatedPrice, 0
+              );
+              const totalDebtUsd = position.borrowed.reduce(
+                (sum, a) => sum + a.quantity * a.simulatedPrice, 0
+              );
+              return (
+                <div
+                  key={networkId}
+                  className={[
+                    'rounded-xl border p-4 space-y-3',
+                    net?.border ?? 'border-[var(--border-color)]',
+                    net?.bg ?? '',
+                  ].join(' ')}
+                >
+                  <div className={`flex items-center gap-2 text-xs font-bold ${net?.text ?? 'text-purple-400'}`}>
+                    <span>{net?.icon}</span>
+                    <span>{net?.name}</span>
+                    <span className="ml-auto text-gray-500 font-normal">Aave v3</span>
+                  </div>
+
+                  {position.collateral.length > 0 && (
+                    <div>
+                      <div className="text-[10px] text-emerald-400 font-semibold uppercase mb-1">Collateral</div>
+                      {position.collateral.map((a) => (
+                        <div key={a.id} className="flex justify-between text-xs">
+                          <span className="text-gray-300">{a.symbol}</span>
+                          <span className="font-mono text-emerald-300">
+                            {'$'}{(a.quantity * a.simulatedPrice).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {position.borrowed.length > 0 && (
+                    <div>
+                      <div className="text-[10px] text-indigo-400 font-semibold uppercase mb-1">Debt</div>
+                      {position.borrowed.map((a) => (
+                        <div key={a.id} className="flex justify-between text-xs">
+                          <span className="text-gray-300">{a.symbol}</span>
+                          <span className="font-mono text-indigo-300">
+                            {'$'}{(a.quantity * a.simulatedPrice).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="border-t border-[var(--border-color)] pt-2 flex justify-between text-xs text-gray-400">
+                    <span>Collateral: <span className="text-emerald-400 font-bold">{'$'}{totalCollateralUsd.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></span>
+                    {totalDebtUsd > 0 && (
+                      <span>Debt: <span className="text-indigo-400 font-bold">{'$'}{totalDebtUsd.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span></span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
