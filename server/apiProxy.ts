@@ -1,8 +1,43 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { normalizeMorphoMarkets, normalizeMorphoPositions } from './morphoNormalize';
+import { normalizeAavePositions } from './aaveNormalize';
 
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 const COIN_KEY_RE = /^[a-z0-9-]+:[a-zA-Z0-9._-]+$/;
+
+const AAVE_MARKETS_QUERY = `
+  query Markets($chainIds: [ChainId!]!) {
+    markets(request: { chainIds: $chainIds }) {
+      name
+      chain { chainId }
+      address
+      reserves {
+        underlyingToken { address symbol name }
+        supplyInfo {
+          maxLTV { value formatted }
+          liquidationThreshold { value formatted }
+        }
+      }
+    }
+  }
+`;
+
+const AAVE_POSITIONS_QUERY = `
+  query UserPositions($markets: [MarketInput!]!, $user: EvmAddress!) {
+    userSupplies(request: { markets: $markets, user: $user }) {
+      currency { address symbol name }
+      balance { amount { value } usd }
+      apy { value formatted }
+      isCollateral
+      canBeCollateral
+    }
+    userBorrows(request: { markets: $markets, user: $user }) {
+      currency { address symbol name }
+      debt { amount { value } usd }
+      apy { value formatted }
+    }
+  }
+`;
 
 const MORPHO_MARKETS_QUERY = `
   query Markets($chainId: Int!) {
@@ -100,6 +135,23 @@ const upstreamError = async (response: Response, name: string): Promise<Error> =
   );
 };
 
+const graphqlData = (value: unknown, name: string): Record<string, unknown> => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${name} returned an invalid JSON payload.`);
+  }
+  const response = value as { data?: unknown; errors?: Array<{ message?: unknown }> };
+  if (response.errors?.length) {
+    const messages = response.errors
+      .map((error) => error.message)
+      .filter((message): message is string => typeof message === 'string');
+    throw new Error(`${name} GraphQL: ${messages.join('; ') || 'unknown query error'}`);
+  }
+  if (!response.data || typeof response.data !== 'object' || Array.isArray(response.data)) {
+    throw new Error(`${name} GraphQL returned no data.`);
+  }
+  return response.data as Record<string, unknown>;
+};
+
 async function fetchWithPolicy(
   key: string,
   request: () => Promise<Response>,
@@ -173,6 +225,7 @@ export function createApiProxy(options: ApiProxyOptions = {}) {
       let policy: FetchPolicy = { ttlMs: 60_000, staleMs: 60 * 60_000 };
       let transform: (data: unknown) => unknown = (data) => data;
       let includeMeta = false;
+      let requestOverride: (() => Promise<Response>) | null = null;
 
       if (req.method === 'GET' && url.pathname === '/api/llama/pools') {
         key = 'DefiLlama pools';
@@ -246,6 +299,60 @@ export function createApiProxy(options: ApiProxyOptions = {}) {
         policy = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 20_000 };
         transform = (data) => normalizeMorphoPositions(data, chainId);
         includeMeta = true;
+      } else if (req.method === 'GET' && url.pathname === '/api/aave/positions') {
+        const chainId = Number(url.searchParams.get('chainId'));
+        const address = url.searchParams.get('address') || '';
+        if (!Number.isInteger(chainId) || chainId <= 0 || !ADDRESS_RE.test(address)) {
+          sendJson(res, 400, { code: 'INVALID_POSITION_QUERY', message: 'Valid chainId and wallet address are required' });
+          return;
+        }
+        key = `Aave positions ${chainId} ${address.toLowerCase()}`;
+        upstreamUrl = 'https://api.v3.aave.com/graphql';
+        const headers = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        };
+        requestOverride = async () => {
+          const marketsResponse = await fetchWithTimeout(fetchImpl, upstreamUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ query: AAVE_MARKETS_QUERY, variables: { chainIds: [chainId] } }),
+          }, 20_000);
+          if (!marketsResponse.ok) return marketsResponse;
+          const marketsData = graphqlData(await marketsResponse.json(), 'Aave markets');
+          const markets = Array.isArray(marketsData.markets) ? marketsData.markets : [];
+          const marketInputs = markets.flatMap((value) => {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+            const market = value as { address?: unknown; chain?: { chainId?: unknown } };
+            return typeof market.address === 'string' && ADDRESS_RE.test(market.address)
+              ? [{ address: market.address.toLowerCase(), chainId: Number(market.chain?.chainId) }]
+              : [];
+          });
+          if (!marketInputs.length) {
+            return new Response(JSON.stringify({ markets, userSupplies: [], userBorrows: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+
+          const positionsResponse = await fetchWithTimeout(fetchImpl, upstreamUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              query: AAVE_POSITIONS_QUERY,
+              variables: { user: address.toLowerCase(), markets: marketInputs },
+            }),
+          }, 20_000);
+          if (!positionsResponse.ok) return positionsResponse;
+          const positionsData = graphqlData(await positionsResponse.json(), 'Aave positions');
+          return new Response(JSON.stringify({ markets, ...positionsData }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        };
+        policy = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 20_000 };
+        transform = (data) => normalizeAavePositions(data, chainId);
+        includeMeta = true;
       } else {
         sendJson(res, 404, { code: 'API_ROUTE_NOT_FOUND', message: 'Unknown API route' });
         return;
@@ -253,7 +360,7 @@ export function createApiProxy(options: ApiProxyOptions = {}) {
 
       const result = await fetchWithPolicy(
         key,
-        () => fetchWithTimeout(fetchImpl, upstreamUrl, init, policy.timeoutMs || 20_000),
+        requestOverride || (() => fetchWithTimeout(fetchImpl, upstreamUrl, init, policy.timeoutMs || 20_000)),
         policy,
         transform
       );

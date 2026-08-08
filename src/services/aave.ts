@@ -1,7 +1,54 @@
 import { AssetItem, NetworkId, ProtocolId } from '../types';
-import { FALLBACK_LIQUIDATION_THRESHOLD, PEGGED_SYMBOLS, iconForSymbol } from '../constants/tokens';
+import { CHAIN_IDS, FALLBACK_LIQUIDATION_THRESHOLD, PEGGED_SYMBOLS, iconForSymbol } from '../constants/tokens';
 import { LiveRate, filterRates } from './llamaYields';
 import { getPrices } from './prices';
+import { fetchJson } from './http';
+import type { WalletPosition } from './morpho';
+
+interface AavePositionAssetDto {
+  address: string;
+  symbol: string;
+  name: string;
+  quantity: number;
+  usd: number;
+  apy: number;
+  isCollateral: boolean;
+  canBeCollateral: boolean;
+  ltv: number;
+  liquidationThreshold: number;
+}
+
+interface AavePositionsResponse {
+  collateral: AavePositionAssetDto[];
+  borrowed: AavePositionAssetDto[];
+  warnings: string[];
+  meta: { source: 'live' | 'cache' | 'stale'; ageSeconds: number; fetchedAt: number };
+}
+
+const aavePositionAsset = (
+  position: AavePositionAssetDto,
+  isCollateral: boolean,
+  id: string
+): AssetItem => {
+  const symbol = position.symbol.toUpperCase();
+  const price = position.quantity > 0 ? position.usd / position.quantity : 0;
+
+  return {
+    id,
+    symbol: position.symbol,
+    name: position.name,
+    icon: iconForSymbol(symbol),
+    quantity: position.quantity,
+    maxQuantity: Math.max(position.quantity * 4, price > 1000 ? 25 : price > 10 ? 2000 : 1_000_000),
+    marketPrice: price,
+    simulatedPrice: price,
+    useAsCollateral: isCollateral,
+    apy: position.apy,
+    ltv: isCollateral ? position.ltv : 0,
+    liquidationThreshold: isCollateral ? position.liquidationThreshold : 0,
+    isPegged: PEGGED_SYMBOLS.has(symbol) || undefined,
+  };
+};
 
 /**
  * Aave v3 asset library built from live rates + live prices.
@@ -48,16 +95,32 @@ export async function buildAssetLibrary(
 }
 
 /**
- * Aave wallet positions.
- *
- * Aave's hosted GraphQL (https://api.v3.aave.com/graphql) is the intended source, but its
- * schema is versioned - open the playground at that URL, confirm the field names, and drop
- * the query in below. Until then this resolves to null and the UI shows "no Aave position",
- * rather than inventing numbers.
+ * Real Aave wallet positions from the server-side Aave GraphQL proxy.
  */
 export async function getAavePosition(
-  _address: string,
-  _networkId: NetworkId
-): Promise<null> {
-  return null;
+  address: string,
+  networkId: NetworkId
+): Promise<WalletPosition | null> {
+  const chainId = CHAIN_IDS[networkId];
+  const response = await fetchJson<AavePositionsResponse>(
+    `/api/aave/positions?chainId=${chainId}&address=${encodeURIComponent(address.toLowerCase())}`,
+    { ttlMs: 30_000 }
+  );
+
+  const collateral: AssetItem[] = [];
+  const borrowed: AssetItem[] = [];
+
+  response.collateral.forEach((position) => {
+    if (position.quantity > 0 && position.usd > 0 && position.isCollateral) {
+      collateral.push(aavePositionAsset(position, true, `pos-aave-${position.address}-col`));
+    }
+  });
+  response.borrowed.forEach((position) => {
+    if (position.quantity > 0 && position.usd > 0) {
+      borrowed.push(aavePositionAsset(position, false, `pos-aave-${position.address}-bor`));
+    }
+  });
+
+  if (!collateral.length && !borrowed.length) return null;
+  return { collateral, borrowed, label: 'Aave v3' };
 }

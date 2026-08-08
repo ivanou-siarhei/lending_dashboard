@@ -133,3 +133,68 @@ test('does not cache Morpho GraphQL errors', async () => {
   assert.equal(second.statusCode, 502);
   assert.equal(calls, 4);
 });
+
+test('proxies live Aave positions through the documented GraphQL queries', async () => {
+  clearApiProxyCache();
+  let calls = 0;
+  const marketAddress = `0x${'1'.repeat(40)}`;
+  const userAddress = `0x${'2'.repeat(40)}`;
+  const tokenAddress = `0x${'3'.repeat(40)}`;
+  const debtTokenAddress = `0x${'4'.repeat(40)}`;
+  const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    calls++;
+    const body = JSON.parse(String(init?.body || '{}')) as { query?: string };
+    if (body.query?.includes('query Markets')) {
+      return new Response(JSON.stringify({
+        data: {
+          markets: [{
+            name: 'Aave v3 Ethereum',
+            chain: { chainId: 1 },
+            address: marketAddress,
+            reserves: [{
+              underlyingToken: { address: tokenAddress, symbol: 'WETH', name: 'Wrapped Ether' },
+              supplyInfo: {
+                maxLTV: { value: '0.8', formatted: '80' },
+                liquidationThreshold: { value: '0.825', formatted: '82.5' },
+              },
+            }],
+          }],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    return new Response(JSON.stringify({
+      data: {
+        userSupplies: [{
+          currency: { address: tokenAddress, symbol: 'WETH', name: 'Wrapped Ether' },
+          balance: { amount: { value: '2' }, usd: '5000' },
+          apy: { value: '0.0185', formatted: '1.85' },
+          isCollateral: true,
+          canBeCollateral: true,
+        }],
+        userBorrows: [{
+          currency: { address: debtTokenAddress, symbol: 'USDC', name: 'USD Coin' },
+          debt: { amount: { value: '1000' }, usd: '1000' },
+          apy: { value: '0.052', formatted: '5.2' },
+        }],
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  const response = await invoke(
+    `/api/aave/positions?chainId=1&address=${userAddress}`,
+    fetchImpl
+  );
+  const body = JSON.parse(response.body);
+
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['X-Data-Source'], 'live');
+  assert.equal(calls, 2);
+  assert.equal(body.collateral.length, 1);
+  assert.equal(body.borrowed.length, 1);
+  assert.equal(body.collateral[0].symbol, 'WETH');
+  assert.equal(body.collateral[0].ltv, 0.8);
+  assert.equal(body.collateral[0].liquidationThreshold, 0.825);
+  assert.equal(body.collateral[0].apy, 1.85);
+  assert.equal(body.borrowed[0].symbol, 'USDC');
+});
